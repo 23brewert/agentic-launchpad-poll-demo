@@ -55,10 +55,15 @@ Build, sign and push one image per component:
 1. **ci** (also on pull requests): backend tests (`npm test`) and the frontend build. This is the `ci` status check
    that branch protection and Renovate auto-merge require.
 2. **image** (per service): BuildKit build with SBOM and max provenance attestations, push to GHCR, and a cosign
-   keyless signature on the digest. The run summary prints each digest-pinned reference to register.
+   keyless signature plus a test-results (metrics) attestation on the digest. Every image gets a semantic version
+   tag. On `main` it is a prerelease of the version in the service's `package.json` (for example
+   `0.2.0-main.42`); on a `vX.Y.Z` tag it is `X.Y.Z`. The run summary prints each `repo:version@digest` reference to
+   register.
 
-Then register both digests on the project and deploy. Stage and prod gates require a semver tag, so release with a
-`vX.Y.Z` git tag.
+Then register both references on the project, promote and deploy. Launchpad trusts signatures from this workflow
+on `main` only. Images built from a git tag are signed with a `refs/tags/...` identity and fail
+`security.signature_required` unless an admin adds that identity. Bump `version` in both `package.json` files
+after each release.
 
 ### One-time GitHub setup
 

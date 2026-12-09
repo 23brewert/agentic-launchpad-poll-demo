@@ -1,6 +1,6 @@
 {
   "name": "live-polling-demo-frontend",
-  "version": "1.0.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "Live polling UI: create polls, vote and watch results update live.",

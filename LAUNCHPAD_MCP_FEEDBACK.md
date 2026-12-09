@@ -80,6 +80,35 @@ Catalog images (Redis) come from the Helm value `catalogImages`, not the portal'
 `render_failed` error pointed at the wrong place. Docs for both, a corrected error, and portal management of catalog
 images are planned for the next PR.
 
+**N8. `quality.semver_tag` changed from warning to blocking in dev without notice (Medium).** The frontend image was
+admitted to dev with `semver_tag` as a warning. Minutes later the backend image (same commit, same CI run) failed dev
+on `quality.semver_tag` (min 2, non-overridable, set by company). `get_policy` had described it as "warns in dev/test,
+blocks from stage". Either the policy changed in between or the tier mapping isn't applied the same way per image. In
+both cases the consumer can't tell. Suggestions: show the effective severity per tier in `get_policy`, record policy
+changes with a timestamp the gate result can reference, and keep an image's admission rules stable for one evaluation.
+The verifier also appears to process one image at a time. The backend was queued behind the frontend, which makes
+paired multi-service releases slower.
+
+**N10. `register_image` now requires `repo:semver@digest`, but the tool description shows `repo@sha256:...` (Low).**
+The schema example (`ghcr.io/example/orders@sha256:<64 hex>`) is now rejected with "image reference needs a version
+tag". The error message is good because it shows the corrected form, but the tool description and the `ship-a-release` skill
+should show the same form, and the error could suggest the tags actually found on the digest in the registry.
+
+**N11. The trusted signing identity is invisible, and release-tag builds fail it (High).** Following the old advice
+("release with a `vX.Y.Z` tag"), the `v0.1.0` images were signed by `ci.yml@refs/tags/v0.1.0` and failed
+`security.signature_required`: "none of the expected identities matched". Neither `get_policy` nor the skill says
+which identities are expected (apparently `ci.yml@refs/heads/main`). The `ship-a-release` CI template triggers on
+`tags: ["v*"]`, so following it literally produces unverifiable images. Suggestions:
+- Expose the trusted identities (issuer + subject regex) in `get_policy`.
+- Either trust `refs/tags/v*` for the project's repository by default, or drop tag triggers from the template and
+  say main-branch prerelease versions are the path.
+- Make the gate message list the expected identities next to the one found.
+The metrics attestation on those images was reported as "no evidence" rather than "untrusted signer". That's the
+same root cause, but the message sends you looking at the wrong problem.
+
+**N9. Placement resolved after the `catalogImages` Helm upgrade.** `check_placement` for dev now returns `fits` on
+`stratum-rke2`, including the Redis dependency (1 GiB volume).
+
 **What works well now:** `validate_config` warnings (`config.service_url`) caught `localhost`, a container port
 (`http://backend:8080`) and an unknown service name, each with a precise fix; the host/path conflict error suggests
 a concrete fix (`such as /api`); the new `config.exposed` rule catches an app with no ingress.
