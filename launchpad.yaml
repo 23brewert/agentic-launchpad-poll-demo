@@ -1,0 +1,14 @@
+apiVersion: launchpad/v1alpha1
+kind: App
+metadata:
+  name: live-polling-demo
+services:
+  - name: web
+    image: ghcr.io/23brewert/agentic-launchpad-poll-demo   # repository only; the platform pins the verified digest
+    port: 8080
+    healthCheck: { path: /healthz }
+    replicas: { dev: 1, test: 1, stage: 2, prod: 2 }
+    uses: [redis]
+dependencies:
+  - name: redis      # injects REDIS_HOST, REDIS_PORT, REDIS_PASSWORD
+    kind: redis

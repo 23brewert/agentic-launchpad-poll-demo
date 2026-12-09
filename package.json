@@ -1,0 +1,16 @@
+{
+  "name": "live-polling-demo",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Create a poll, share the link, watch votes arrive live.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "redis": "^5.12.5"
+  }
+}

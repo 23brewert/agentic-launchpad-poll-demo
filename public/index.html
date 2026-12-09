@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live Polls</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --ink: #1b1f24; --muted: #5f6b7a; --line: #e3e6ea;
+    --accent: #3b5bdb; --accent-ink: #fff; --bar: #dbe4ff; --bar-mine: #3b5bdb; --ok: #2b8a3e; --err: #c92a2a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #111418; --card: #1a1e24; --ink: #e8eaed; --muted: #9aa4b2; --line: #2b313a;
+      --accent: #748ffc; --accent-ink: #0b0d10; --bar: #283357; --bar-mine: #748ffc; --ok: #69db7c; --err: #ff8787; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--ink); }
+  main { max-width: 640px; margin: 0 auto; padding: 40px 20px 64px; }
+  header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 24px; }
+  header a { color: var(--ink); text-decoration: none; font-weight: 700; font-size: 20px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 24px; }
+  h1 { font-size: 24px; margin: 0 0 16px; line-height: 1.3; }
+  label { display: block; font-weight: 600; margin: 0 0 6px; }
+  input[type=text] { width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--bg); color: var(--ink); font: inherit; }
+  input[type=text]:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+  .row { display: flex; gap: 8px; margin-bottom: 8px; }
+  button { font: inherit; border-radius: 8px; padding: 10px 16px; cursor: pointer; border: 1px solid var(--line);
+    background: var(--card); color: var(--ink); }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.icon { padding: 10px 12px; }
+  .actions { display: flex; gap: 8px; margin-top: 16px; flex-wrap: wrap; }
+  .muted { color: var(--muted); font-size: 14px; }
+  .error { color: var(--err); font-size: 14px; min-height: 20px; margin-top: 8px; }
+  .option { position: relative; display: block; width: 100%; text-align: left; margin-bottom: 10px; padding: 0;
+    overflow: hidden; border-radius: 10px; }
+  .option .fill { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--bar); transition: width .5s ease; }
+  .option.mine .fill { background: var(--bar-mine); opacity: .35; }
+  .option .content { position: relative; display: flex; justify-content: space-between; gap: 12px; padding: 12px 14px; }
+  .option .pct { font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
+  .option.mine .label::after { content: "  ✓ your vote"; color: var(--accent); font-size: 13px; }
+  .status { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+  .dot.live { background: var(--ok); box-shadow: 0 0 0 0 var(--ok); animation: pulse 2s infinite; }
+  @keyframes pulse { 0% { box-shadow: 0 0 0 0 rgba(43,138,62,.5); } 70% { box-shadow: 0 0 0 8px rgba(43,138,62,0); } 100% { box-shadow: 0 0 0 0 rgba(43,138,62,0); } }
+  .share { display: flex; gap: 8px; margin-top: 20px; }
+  .share input { flex: 1; }
+  .total { margin-top: 4px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <a href="/">Live Polls</a>
+    <span class="status" id="status" hidden><span class="dot" id="dot"></span><span id="statusText">Connecting…</span></span>
+  </header>
+
+  <!-- Create a poll -->
+  <section class="card" id="createView" hidden>
+    <h1>Create a poll</h1>
+    <form id="createForm" autocomplete="off">
+      <label for="question">Question</label>
+      <input type="text" id="question" maxlength="200" placeholder="What should we have for lunch?" required>
+      <label style="margin-top:16px">Options</label>
+      <div id="options"></div>
+      <button type="button" id="addOption">+ Add option</button>
+      <div class="error" id="createError" role="alert"></div>
+      <div class="actions"><button class="primary" type="submit" id="createBtn">Create poll</button></div>
+    </form>
+  </section>
+
+  <!-- Vote / results -->
+  <section class="card" id="pollView" hidden>
+    <h1 id="pollQuestion"></h1>
+    <p class="muted" id="pollHint">Pick one. Results update live for everyone.</p>
+    <div id="pollOptions"></div>
+    <p class="muted total" id="pollTotal"></p>
+    <div class="error" id="voteError" role="alert"></div>
+    <div class="share">
+      <input type="text" id="shareUrl" readonly aria-label="Share link">
+      <button type="button" id="copyBtn">Copy link</button>
+    </div>
+  </section>
+
+  <section class="card" id="missingView" hidden>
+    <h1>Poll not found</h1>
+    <p class="muted">It may have expired. Polls last 7 days.</p>
+    <div class="actions"><a href="/"><button class="primary" type="button">Create a new poll</button></a></div>
+  </section>
+</main>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const match = location.pathname.match(/^\/p\/([A-Za-z0-9_-]+)$/);
+
+  // ---------- Create view ----------
+  function addOptionRow(value = '') {
+    const wrap = $('options');
+    if (wrap.children.length >= 8) return;
+    const row = document.createElement('div');
+    row.className = 'row';
+    const input = document.createElement('input');
+    input.type = 'text'; input.maxLength = 100; input.value = value;
+    input.placeholder = `Option ${wrap.children.length + 1}`;
+    input.setAttribute('aria-label', input.placeholder);
+    const del = document.createElement('button');
+    del.type = 'button'; del.className = 'icon'; del.textContent = '✕'; del.setAttribute('aria-label', 'Remove option');
+    del.onclick = () => { if (wrap.children.length > 2) { row.remove(); syncAdd(); } };
+    row.append(input, del);
+    wrap.append(row);
+    syncAdd();
+    return input;
+  }
+  function syncAdd() { $('addOption').disabled = $('options').children.length >= 8; }
+
+  function initCreate() {
+    $('createView').hidden = false;
+    addOptionRow(); addOptionRow();
+    $('addOption').onclick = () => addOptionRow()?.focus();
+    $('createForm').onsubmit = async (e) => {
+      e.preventDefault();
+      $('createError').textContent = '';
+      const question = $('question').value.trim();
+      const options = [...$('options').querySelectorAll('input')].map((i) => i.value.trim()).filter(Boolean);
+      $('createBtn').disabled = true;
+      try {
+        const r = await fetch('/api/polls', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ question, options }) });
+        const data = await r.json();
+        if (!r.ok) throw new Error(data.error || 'Could not create the poll.');
+        location.href = `/p/${data.id}`;
+      } catch (err) {
+        $('createError').textContent = err.message;
+        $('createBtn').disabled = false;
+      }
+    };
+  }
+
+  // ---------- Poll view ----------
+  let poll = null;
+  const myVoteKey = (id) => `vote:${id}`;
+
+  function render(counts) {
+    poll.counts = counts;
+    const total = counts.reduce((a, b) => a + b, 0);
+    const mine = localStorage.getItem(myVoteKey(poll.id));
+    const voted = mine !== null;
+    $('pollHint').textContent = voted ? 'Thanks for voting. Results update live.' : 'Pick one. Results update live for everyone.';
+    [...$('pollOptions').children].forEach((btn, i) => {
+      const pct = total ? Math.round((counts[i] / total) * 100) : 0;
+      btn.querySelector('.fill').style.width = voted ? pct + '%' : '0';
+      btn.querySelector('.pct').textContent = voted ? `${pct}% · ${counts[i]}` : '';
+      btn.classList.toggle('mine', voted && String(i) === mine);
+      btn.disabled = voted;
+    });
+    $('pollTotal').textContent = `${total} vote${total === 1 ? '' : 's'}`;
+  }
+
+  async function vote(i) {
+    $('voteError').textContent = '';
+    try {
+      const r = await fetch(`/api/polls/${poll.id}/vote`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ option: i }) });
+      const data = await r.json();
+      if (r.ok) { localStorage.setItem(myVoteKey(poll.id), String(i)); render(data.counts); return; }
+      if (r.status === 409) { localStorage.setItem(myVoteKey(poll.id), localStorage.getItem(myVoteKey(poll.id)) ?? ''); render(data.counts); }
+      $('voteError').textContent = data.error || 'Vote failed.';
+    } catch { $('voteError').textContent = 'Network error. Try again.'; }
+  }
+
+  function setStatus(live, text) {
+    $('status').hidden = false;
+    $('dot').classList.toggle('live', live);
+    $('statusText').textContent = text;
+  }
+
+  function connect() {
+    const es = new EventSource(`/api/polls/${poll.id}/stream`);
+    es.addEventListener('counts', (e) => render(JSON.parse(e.data)));
+    es.onopen = () => setStatus(true, 'Live');
+    es.onerror = () => setStatus(false, 'Reconnecting…'); // EventSource retries on its own
+  }
+
+  async function initPoll(id) {
+    const r = await fetch(`/api/polls/${id}`);
+    if (!r.ok) { $('missingView').hidden = false; return; }
+    poll = await r.json();
+    document.title = `${poll.question} · Live Polls`;
+    $('pollQuestion').textContent = poll.question;
+    poll.options.forEach((label, i) => {
+      const btn = document.createElement('button');
+      btn.type = 'button'; btn.className = 'option';
+      btn.innerHTML = '<span class="fill"></span><span class="content"><span class="label"></span><span class="pct"></span></span>';
+      btn.querySelector('.label').textContent = label;
+      btn.onclick = () => vote(i);
+      $('pollOptions').append(btn);
+    });
+    $('shareUrl').value = location.href;
+    $('copyBtn').onclick = async () => {
+      try { await navigator.clipboard.writeText(location.href); } catch { $('shareUrl').select(); document.execCommand('copy'); }
+      $('copyBtn').textContent = 'Copied!'; setTimeout(() => ($('copyBtn').textContent = 'Copy link'), 1500);
+    };
+    $('pollView').hidden = false;
+    render(poll.counts);
+    connect();
+  }
+
+  match ? initPoll(match[1]) : initCreate();
+})();
+</script>
+</body>
+</html>

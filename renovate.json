@@ -1,0 +1,72 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": [
+    "Rendered by Agentic Launchpad from the project's upgrade policy. Do not edit policy fields by hand; fetch it again with get_renovate_config.",
+    "Branch protection must require these checks before merge: ci, gates, imageScan."
+  ],
+  "extends": [
+    "config:best-practices"
+  ],
+  "dependencyDashboard": true,
+  "labels": [
+    "dependencies"
+  ],
+  "timezone": "UTC",
+  "schedule": [
+    "* 6-17 * * 1,2,3,4"
+  ],
+  "minimumReleaseAge": "3 days",
+  "internalChecksFilter": "strict",
+  "automerge": false,
+  "automergeType": "pr",
+  "platformAutomerge": true,
+  "ignoreTests": false,
+  "osvVulnerabilityAlerts": true,
+  "vulnerabilityAlerts": {
+    "enabled": true,
+    "labels": [
+      "dependencies",
+      "security"
+    ],
+    "vulnerabilityFixStrategy": "lowest",
+    "minimumReleaseAge": null
+  },
+  "packageRules": [
+    {
+      "description": "One PR per ecosystem for minor and patch updates",
+      "matchUpdateTypes": [
+        "minor",
+        "patch"
+      ],
+      "groupName": "{{manager}} non-major updates"
+    },
+    {
+      "description": "Release-age hold from the upgrade policy: new versions wait before they are offered",
+      "matchUpdateTypes": [
+        "major",
+        "minor",
+        "patch",
+        "digest"
+      ],
+      "minimumReleaseAge": "3 days"
+    },
+    {
+      "description": "Security fixes at patch level merge on their own once required checks pass",
+      "matchJsonata": [
+        "isVulnerabilityAlert = true"
+      ],
+      "matchUpdateTypes": [
+        "patch"
+      ],
+      "automerge": true,
+      "groupName": null
+    },
+    {
+      "description": "Major updates always wait for review",
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "automerge": false
+    }
+  ]
+}
