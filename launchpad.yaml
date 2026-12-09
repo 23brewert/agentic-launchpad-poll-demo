@@ -2,13 +2,27 @@ apiVersion: launchpad/v1alpha1
 kind: App
 metadata:
   name: live-polling-demo
+# Shape A (multi-service-app skill): front end and API on one host, so the browser
+# calls /api on the same origin. Public URL: https://polls-live-polling-demo-<tier>.<cluster domain>
 services:
-  - name: web
-    image: ghcr.io/23brewert/agentic-launchpad-poll-demo   # repository only; the platform pins the verified digest
+  # React UI served by nginx. Built from frontend/Dockerfile.
+  - name: frontend
+    image: ghcr.io/23brewert/agentic-launchpad-poll-demo/frontend   # repository only; the platform pins the verified digest
     port: 8080
     healthCheck: { path: /healthz }
+    ingress: { host: polls, path: / }
+    replicas: { dev: 1, test: 1, stage: 2, prod: 2 }
+
+  # Node API: polls, votes and live results over Server-Sent Events. Built from backend/Dockerfile.
+  # The ingress passes /api through unchanged, so the API serves /api/... itself.
+  - name: backend
+    image: ghcr.io/23brewert/agentic-launchpad-poll-demo/backend    # repository only; the platform pins the verified digest
+    port: 8080
+    healthCheck: { path: /api/healthz }
+    ingress: { host: polls, path: /api }
     replicas: { dev: 1, test: 1, stage: 2, prod: 2 }
     uses: [redis]
+
 dependencies:
-  - name: redis      # injects REDIS_HOST, REDIS_PORT, REDIS_PASSWORD
+  - name: redis      # injects REDIS_HOST, REDIS_PORT, REDIS_PASSWORD into the backend
     kind: redis

@@ -1,0 +1,17 @@
+{
+  "name": "live-polling-demo-backend",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Live polling API: polls, votes and live results over Server-Sent Events.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "redis": "^5.12.5"
+  }
+}

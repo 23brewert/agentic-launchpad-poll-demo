@@ -1,8 +1,6 @@
 'use strict';
 
 const http = require('node:http');
-const fs = require('node:fs');
-const path = require('node:path');
 const crypto = require('node:crypto');
 const { EventEmitter } = require('node:events');
 
@@ -42,7 +40,7 @@ function memoryStore() {
   };
 }
 
-async function redisStore() {
+function redisStore() {
   const { createClient } = require('redis');
   const options = {
     socket: {
@@ -57,12 +55,29 @@ async function redisStore() {
   const sub = client.duplicate();
   client.on('error', (err) => console.error('redis client error:', err.message));
   sub.on('error', (err) => console.error('redis subscriber error:', err.message));
-  await Promise.all([client.connect(), sub.connect()]);
+  // Start-up order is not guaranteed on Launchpad: keep trying to reach Redis
+  // in the background instead of exiting. Until then /healthz answers 503 and
+  // API calls fail fast with 503, so the pod only gets traffic once it can serve.
+  let connected = false;
+  (async function connect(attempt = 1) {
+    try {
+      if (!client.isOpen) await client.connect();
+      if (!sub.isOpen) await sub.connect();
+      await sub.pSubscribe('poll:*:updates', (message, channel) => {
+        const id = channel.slice('poll:'.length, -':updates'.length);
+        try { updates.emit(id, JSON.parse(message)); } catch { /* ignore malformed */ }
+      });
+      connected = true;
+      console.log('connected to redis');
+    } catch (err) {
+      const wait = Math.min(attempt * 500, 5000);
+      console.error(`redis not reachable (attempt ${attempt}): ${err.message}; retrying in ${wait}ms`);
+      await Promise.allSettled([client.isOpen && client.destroy(), sub.isOpen && sub.destroy()]);
+      setTimeout(() => connect(attempt + 1), wait).unref();
+    }
+  })();
 
-  await sub.pSubscribe('poll:*:updates', (message, channel) => {
-    const id = channel.slice('poll:'.length, -':updates'.length);
-    try { updates.emit(id, JSON.parse(message)); } catch { /* ignore malformed */ }
-  });
+  const unavailable = () => Object.assign(new Error('Storage is starting up. Try again in a moment.'), { status: 503 });
 
   const k = (id, suffix) => `poll:${id}${suffix ? ':' + suffix : ''}`;
 
@@ -73,8 +88,9 @@ async function redisStore() {
 
   return {
     name: 'redis',
-    async ready() { return client.isReady && sub.isReady && (await client.ping()) === 'PONG'; },
+    async ready() { return connected && client.isReady && sub.isReady && (await client.ping()) === 'PONG'; },
     async create(poll) {
+      if (!connected) throw unavailable();
       await client.multi()
         .set(k(poll.id), JSON.stringify(poll), { EX: POLL_TTL_SECONDS })
         .hSet(k(poll.id, 'counts'), Object.fromEntries(poll.options.map((_, i) => [i, 0])))
@@ -82,12 +98,14 @@ async function redisStore() {
         .exec();
     },
     async get(id) {
+      if (!connected) throw unavailable();
       const raw = await client.get(k(id));
       if (!raw) return null;
       const poll = JSON.parse(raw);
       return { ...poll, counts: await counts(id, poll.options.length) };
     },
     async vote(id, idx, voter) {
+      if (!connected) throw unavailable();
       const raw = await client.get(k(id));
       if (!raw) return { status: 'missing' };
       const poll = JSON.parse(raw);
@@ -101,7 +119,7 @@ async function redisStore() {
       await client.publish(k(id, 'updates'), JSON.stringify(c));
       return { status: 'ok', counts: c };
     },
-    async close() { await Promise.allSettled([sub.quit(), client.quit()]); },
+    async close() { await Promise.allSettled([sub.isOpen && sub.quit(), client.isOpen && client.quit()]); },
   };
 }
 
@@ -109,24 +127,20 @@ async function redisStore() {
 // HTTP
 // ---------------------------------------------------------------------------
 
-const indexHtml = fs.readFileSync(path.join(__dirname, 'public', 'index.html'));
-
 const securityHeaders = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'same-origin',
-  'Content-Security-Policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'",
+  'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'",
 };
 
 function send(res, status, body, headers = {}) {
-  const isJson = typeof body !== 'string' && !Buffer.isBuffer(body);
-  const payload = isJson ? JSON.stringify(body) : body;
   res.writeHead(status, {
     ...securityHeaders,
-    'Content-Type': isJson ? 'application/json; charset=utf-8' : 'text/html; charset=utf-8',
+    'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     ...headers,
   });
-  res.end(payload);
+  res.end(JSON.stringify(body));
 }
 
 function readJson(req) {
@@ -151,7 +165,7 @@ function voterId(req, res) {
   if (m) return m[1];
   const id = crypto.randomBytes(16).toString('base64url');
   const secure = req.headers['x-forwarded-proto'] === 'https' ? '; Secure' : '';
-  res.setHeader('Set-Cookie', `vid=${id}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${POLL_TTL_SECONDS}${secure}`);
+  res.setHeader('Set-Cookie', `vid=${id}; Path=/api; HttpOnly; SameSite=Lax; Max-Age=${POLL_TTL_SECONDS}${secure}`);
   return id;
 }
 
@@ -164,22 +178,21 @@ const sseClients = new Set();
 function createServer(store) {
   return http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://local');
+    // The ingress routes /api/* here. Accept paths with or without that prefix
+    // so the service works whether or not the ingress strips it.
     const parts = url.pathname.split('/').filter(Boolean);
+    if (parts[0] === 'api') parts.shift();
 
     try {
-      if (req.method === 'GET' && url.pathname === '/healthz') {
+      if (req.method === 'GET' && parts.length === 1 && parts[0] === 'healthz') {
         const ok = await store.ready().catch(() => false);
         return send(res, ok ? 200 : 503, { ok, store: store.name });
       }
 
-      if (req.method === 'GET' && (url.pathname === '/' || (parts[0] === 'p' && parts.length === 2))) {
-        return send(res, 200, indexHtml);
-      }
-
-      if (parts[0] !== 'api' || parts[1] !== 'polls') return send(res, 404, { error: 'Not found' });
+      if (parts[0] !== 'polls') return send(res, 404, { error: 'Not found' });
 
       // POST /api/polls
-      if (parts.length === 2 && req.method === 'POST') {
+      if (parts.length === 1 && req.method === 'POST') {
         const body = await readJson(req);
         const question = cleanText(body.question, 200);
         const options = Array.isArray(body.options)
@@ -192,17 +205,17 @@ function createServer(store) {
         return send(res, 201, { id: poll.id });
       }
 
-      const id = parts[2];
+      const id = parts[1];
       if (!id || !/^[A-Za-z0-9_-]{4,32}$/.test(id)) return send(res, 404, { error: 'Poll not found.' });
 
       // GET /api/polls/:id
-      if (parts.length === 3 && req.method === 'GET') {
+      if (parts.length === 2 && req.method === 'GET') {
         const poll = await store.get(id);
         return poll ? send(res, 200, poll) : send(res, 404, { error: 'Poll not found.' });
       }
 
       // POST /api/polls/:id/vote
-      if (parts.length === 4 && parts[3] === 'vote' && req.method === 'POST') {
+      if (parts.length === 3 && parts[2] === 'vote' && req.method === 'POST') {
         const voter = voterId(req, res);
         const body = await readJson(req);
         const poll = await store.get(id);
@@ -216,7 +229,7 @@ function createServer(store) {
       }
 
       // GET /api/polls/:id/stream  (Server-Sent Events)
-      if (parts.length === 4 && parts[3] === 'stream' && req.method === 'GET') {
+      if (parts.length === 3 && parts[2] === 'stream' && req.method === 'GET') {
         const poll = await store.get(id);
         if (!poll) return send(res, 404, { error: 'Poll not found.' });
         res.writeHead(200, {
@@ -251,9 +264,9 @@ function createServer(store) {
 }
 
 async function main() {
-  const store = process.env.REDIS_HOST ? await redisStore() : memoryStore();
+  const store = process.env.REDIS_HOST ? redisStore() : memoryStore();
   const server = createServer(store);
-  server.listen(PORT, '0.0.0.0', () => console.log(`live polling listening on :${PORT} (store: ${store.name})`));
+  server.listen(PORT, '0.0.0.0', () => console.log(`live polling API listening on :${PORT} (store: ${store.name})`));
 
   let stopping = false;
   const shutdown = (signal) => {
@@ -268,4 +281,8 @@ async function main() {
   process.on('SIGINT', () => shutdown('SIGINT'));
 }
 
-main().catch((err) => { console.error(err); process.exit(1); });
+if (require.main === module) {
+  main().catch((err) => { console.error(err); process.exit(1); });
+}
+
+module.exports = { createServer, memoryStore };
