@@ -4,8 +4,10 @@
 #   that branch protection and Renovate auto-merge require.
 # - "image" runs on pushes to main and on version tags (v1.2.3). Per service it builds
 #   with BuildKit SBOM + max provenance attestations, pushes to GHCR, and signs the
-#   digest with cosign keyless (GitHub OIDC). Launchpad's gates verify the signature,
-#   SBOM, provenance and base image when the digest is registered.
+#   digest with cosign keyless (GitHub OIDC), and attests that service's test results
+#   as Launchpad metrics (quality.tests_failed / quality.tests_total). Launchpad's gates
+#   verify the signature, SBOM, provenance, base image and metrics when the digest is
+#   registered.
 name: ci
 
 on:
@@ -25,6 +27,11 @@ jobs:
   ci:
     name: ci
     runs-on: ubuntu-latest
+    outputs:
+      backend_tests_total: ${{ steps.backend.outputs.total }}
+      backend_tests_failed: ${{ steps.backend.outputs.failed }}
+      frontend_tests_total: ${{ steps.frontend.outputs.total }}
+      frontend_tests_failed: ${{ steps.frontend.outputs.failed }}
     steps:
       - uses: actions/checkout@v7
 
@@ -36,16 +43,27 @@ jobs:
             backend/package-lock.json
             frontend/package-lock.json
 
+      # Each test step records the TAP totals as step outputs, so the image job can
+      # attest them. A failing test fails the step, and no image is published.
       - name: Backend - install and test
+        id: backend
         working-directory: backend
         run: |
           npm ci --ignore-scripts
-          npm test
+          set -o pipefail
+          node --test --test-reporter=tap | tee tap.txt
+          echo "total=$(sed -n 's/^# tests //p' tap.txt)" >> "$GITHUB_OUTPUT"
+          echo "failed=$(sed -n 's/^# fail //p' tap.txt)" >> "$GITHUB_OUTPUT"
 
-      - name: Frontend - install and build
+      - name: Frontend - install, test and build
+        id: frontend
         working-directory: frontend
         run: |
           npm ci --ignore-scripts
+          set -o pipefail
+          node --test --test-reporter=tap | tee tap.txt
+          echo "total=$(sed -n 's/^# tests //p' tap.txt)" >> "$GITHUB_OUTPUT"
+          echo "failed=$(sed -n 's/^# fail //p' tap.txt)" >> "$GITHUB_OUTPUT"
           npm run build
 
   image:
@@ -102,6 +120,20 @@ jobs:
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
         run: cosign sign --yes "${IMAGE}@${DIGEST}"
+
+      - name: Attest test results for Launchpad
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TESTS_TOTAL: ${{ needs.ci.outputs[format('{0}_tests_total', matrix.service)] }}
+          TESTS_FAILED: ${{ needs.ci.outputs[format('{0}_tests_failed', matrix.service)] }}
+        run: |
+          test -n "$TESTS_TOTAL" && test -n "$TESTS_FAILED"
+          printf '{"metrics":{"quality.tests_failed":%d,"quality.tests_total":%d}}\n' \
+            "$TESTS_FAILED" "$TESTS_TOTAL" > metrics.json
+          cat metrics.json
+          cosign attest --yes \
+            --type https://github.com/23brewert/agentic-launchpad/attestations/metrics/v1 \
+            --predicate metrics.json "${IMAGE}@${DIGEST}"
 
       - name: Summary
         env:

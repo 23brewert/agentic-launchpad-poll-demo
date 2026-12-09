@@ -43,6 +43,43 @@ server version in `whoami` or `list_skills` so an agent can tell it is talking t
 `healthCheck.path: /api/healthz` for an `/api` service. Probes go straight to the pod, not through the ingress, so
 `/healthz` would also work. Worth saying which is required and why, because the two statements read as contradictory.
 
+**N5. A catalog dependency can be unusable, and only `check_placement` says so (High).** `get_service_catalog` offers
+`redis`, and `validate_config` and `check_compliance` both accepted `dependencies: [{ name: redis, kind: redis }]` with no
+finding. Only at the deploy step did `check_placement` fail with `no Redis image is allowed for "redis"; ask an org
+admin to add one to the allowed images list [render_failed]`. The agent had already built the app around Redis,
+written tests, set up CI and pushed images. Suggestions:
+- `get_service_catalog` should mark each kind as available or unavailable for this org (and which tiers), with the reason.
+- `validate_config` / `check_compliance` should raise an error for a dependency kind the org cannot run.
+- No MCP tool can add an allowed image, so even an org admin's agent can only point to the portal; say where in the error.
+- `render_failed` reads like a platform bug. A specific code such as `dependency_image_not_allowed` would be clearer.
+
+**N6. Image verification never started (Medium).** After `register_image`, both evaluations stayed `status: pending`,
+`attempts: 0`, `startedAt: null`, and `get_gate_status` answered `no_evidence`. The skill says to "wait a little and
+ask again", but nothing distinguishes "queued behind other work" from "no verification worker is running". A queue
+position, worker health or an expected wait in `get_image` would tell the agent whether to wait or escalate.
+
+*Update:* after the user's fix, verification ran (evidence about 25 s after registration) and gave clear per-check results.
+
+**N7. `quality.tests_failed` blocks dev, but the evidence format is undocumented (High).** Both images failed the dev
+gate only on `quality.tests_failed: no evidence`. The company threshold is non-overridable and applies in every tier.
+The `ship-a-release` skill lists test results as "Optionally, quality and reliability metrics (test results, coverage)
+attested by CI, if the org's thresholds need them" and gives no predicate type, schema or example. An agent can't
+produce evidence it can't find the format for. Suggestions:
+- Document the attestation (predicate type URI, JSON shape, how to attach it: `cosign attest --type <...>`) in
+  `ship-a-release`, with a GitHub Actions snippet.
+- When `get_policy` shows a non-overridable quality threshold, the skill must not call the evidence "optional".
+- The gate message could name the expected evidence: "no test-result attestation (predicate <uri>) found on the digest".
+- Also note `check_placement` still returned `render_failed` for Redis after the allowlist update. If the allowed image
+  must match a specific repository, the error should name it.
+
+*Resolution from the maintainer (2026-12-08):* the metrics evidence is an in-toto attestation signed by the image's CI
+identity, predicate type `https://github.com/23brewert/agentic-launchpad/attestations/metrics/v1`, shape
+`{ "metrics": { "quality.tests_failed": 0, "quality.tests_total": 142 } }` (keys prefixed `quality.`, `reliability.` or
+`security.`, numeric values), attached with `cosign attest --type <uri> --predicate metrics.json IMAGE@DIGEST`.
+Catalog images (Redis) come from the Helm value `catalogImages`, not the portal's Images page, so the
+`render_failed` error pointed at the wrong place. Docs for both, a corrected error, and portal management of catalog
+images are planned for the next PR.
+
 **What works well now:** `validate_config` warnings (`config.service_url`) caught `localhost`, a container port
 (`http://backend:8080`) and an unknown service name, each with a precise fix; the host/path conflict error suggests
 a concrete fix (`such as /api`); the new `config.exposed` rule catches an app with no ingress.
